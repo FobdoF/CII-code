@@ -1,0 +1,124 @@
+
+# Установка необходимых пакетов
+!pip install ultralytics gradio opencv-python-headless
+import cv2
+import numpy as np
+from ultralytics import YOLO
+import gradio as gr
+from PIL import Image
+
+# Загружаем предобученную модель YOLOv8 nano
+print("Загрузка модели...")
+model = YOLO('yolov8n.pt')
+print("Модель загружена!")
+def analyze_shelf(source_img):
+    """
+    Основная функция обработки:
+    1. Принимает изображение.
+    2. Детектирует книги.
+    3. Визуализирует результат.
+    4. Считает статистику.
+    """
+    # Конвертируем PIL Image (от Gradio) в Numpy Array (для OpenCV)
+    img_arr = np.array(source_img)
+
+    # Запускаем нейросеть
+    # classes=[73] означает, что мы ищем ТОЛЬКО книги (book)
+    # conf=0.25 - порог уверенности (отсекаем слабые предсказания)
+    results = model.predict(img_arr, classes=[73], conf=0.25)
+
+    result = results[0]
+
+    # Получаем размеры изображения
+    height, width, _ = img_arr.shape
+    total_area = height * width
+
+    books_area = 0
+    books_count = 0
+
+    # Создаем копию изображения для рисования рамок
+    annotated_img = img_arr.copy()
+
+    # Проходимся по всем найденным объектам
+    if result.boxes:
+        for box in result.boxes:
+            # Координаты рамки (x1, y1, x2, y2)
+            x1, y1, x2, y2 = map(int, box.xyxy[0])
+
+            # Считаем площадь текущей книги
+            w_box = x2 - x1
+            h_box = y2 - y1
+            books_area += (w_box * h_box)
+            books_count += 1
+
+            # Рисуем прямоугольник вокруг книги (Цвет: Зеленый)
+            cv2.rectangle(annotated_img, (x1, y1), (x2, y2), (0, 255, 0), 2)
+
+    # --- Аналитика ---
+    # Считаем процент заполняемости.
+    # ВАЖНО: Это эвристика. Мы делим площадь книг на площадь ВСЕГО фото.
+    # Для точности пользователю лучше фотографировать полку крупным планом.
+    occupancy_rate = (books_area / total_area) * 100
+
+    # Ограничим 100%, если рамки наложились друг на друга
+    occupancy_rate = min(occupancy_rate, 100.0)
+
+    # --- Визуализация текста на картинке ---
+    # Добавляем полупрозрачную плашку сверху
+    overlay = annotated_img.copy()
+    cv2.rectangle(overlay, (0, 0), (width, 60), (0, 0, 0), -1)
+    alpha = 0.6
+    cv2.addWeighted(overlay, alpha, annotated_img, 1 - alpha, 0, annotated_img)
+
+    # Пишем текст
+    status_text = f"Books: {books_count} | Occupancy: {occupancy_rate:.1f}%"
+    cv2.putText(annotated_img, status_text, (20, 40),
+                cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+
+    # Формируем текстовый отчет для веб-интерфейса
+    text_report = (
+        f"📊 Результаты анализа:\n"
+        f"----------------------\n"
+        f"📚 Найдено книг: {books_count}\n"
+        f"📏 Занимаемая площадь: {int(books_area)} пикс.\n"
+        f"📈 Процент заполнения кадра: {occupancy_rate:.2f}%"
+    )
+
+    return annotated_img, text_report
+
+# Настройка визуального стиля интерфейса
+css_style = """
+.gradio-container {background-color: #f0f2f6}
+h1 {text-align: center; color: #333}
+"""
+
+with gr.Blocks(css=css_style, theme=gr.themes.Soft()) as app:
+
+    gr.Markdown("# 📚 AI Анализатор книжного шкафа")
+    gr.Markdown("Загрузите фото книжной полки, и нейросеть подсчитает книги и оценит плотность их расстановки.")
+
+    with gr.Row():
+        with gr.Column():
+            # Входное изображение
+            input_image = gr.Image(type="pil", label="Исходное фото")
+            # Кнопка запуска
+            analyze_btn = gr.Button("🚀 Запустить анализ", variant="primary")
+
+        with gr.Column():
+            # Выходное изображение
+            output_image = gr.Image(type="numpy", label="Результат детекции")
+            # Выходная статистика
+            output_text = gr.Textbox(label="Статистика", lines=5)
+
+    # Связываем кнопку с функцией
+    analyze_btn.click(
+        fn=analyze_shelf,
+        inputs=input_image,
+        outputs=[output_image, output_text]
+    )
+
+# Запуск приложения
+# debug=True позволяет видеть ошибки в консоли Colab
+# share=True создает публичную ссылку (доступна 72 часа)
+app.launch(debug=True, share=True)
+
